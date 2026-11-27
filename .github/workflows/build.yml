@@ -44,22 +44,28 @@ jobs:
           Get-ChildItem -Path "$($rootFile.Directory.FullName)\*" | Move-Item -Destination "aseprite" -Force
           Write-Host "Source extracted successfully"
 
-      - name: Download & Extract Skia
+          - name: Download & Extract Skia
         shell: powershell
         run: |
-          Invoke-WebRequest -Uri "https://github.com/aseprite/skia/releases/download/m102-861e4743af/Skia-Windows-Release-x64.zip" -OutFile "skia.zip" -UseBasicParsing
+          $skiaUrl = "https://github.com/aseprite/skia/releases/download/m124-08a5439a6b/Skia-Windows-Release-x64.zip"
+          Invoke-WebRequest -Uri $skiaUrl -OutFile "skia.zip" -UseBasicParsing
           mkdir skia -Force
           Expand-Archive -Force "skia.zip" "skia"
-          Write-Host "Skia extracted successfully"
+          $skiaLib = Get-ChildItem -Path "skia" -Filter "skia.lib" -Recurse | Select-Object -First 1
+          if (-not $skiaLib) { throw "skia.lib not found after extracting Skia" }
+          $skiaRoot = Split-Path -Parent (Split-Path -Parent $skiaLib.FullName)
+          echo "SKIA_ROOT=$skiaRoot" >> $env:GITHUB_ENV
+          Write-Host "Skia extracted successfully, root: $skiaRoot"
 
       - name: Initialize MSVC Environment
         uses: ilammy/msvc-dev-cmd@v1
 
-      - name: Run CMake Configuration
+- name: Run CMake Configuration
         shell: powershell
         run: |
           $abs_src = Join-Path $env:GITHUB_WORKSPACE "aseprite"
-          $abs_skia = Join-Path $env:GITHUB_WORKSPACE "skia"
+          $abs_skia = "${{ env.SKIA_ROOT }}"
+          if (-not $abs_skia) { $abs_skia = Join-Path $env:GITHUB_WORKSPACE "skia" }
           $abs_build = Join-Path $env:GITHUB_WORKSPACE "build"
           mkdir $abs_build -Force
           Set-Location $abs_build
