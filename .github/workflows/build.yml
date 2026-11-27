@@ -44,11 +44,18 @@ jobs:
           Get-ChildItem -Path "$($rootFile.Directory.FullName)\*" | Move-Item -Destination "aseprite" -Force
           Write-Host "Source extracted successfully"
 
-          - name: Download & Extract Skia
+      - name: Download & Extract Skia
         shell: powershell
         run: |
-          $skiaUrl = "https://github.com/aseprite/skia/releases/download/m124-08a5439a6b/Skia-Windows-Release-x64.zip"
-          Invoke-WebRequest -Uri $skiaUrl -OutFile "skia.zip" -UseBasicParsing
+          $headers = @{}
+          if ($env:GH_TOKEN) { $headers["Authorization"] = "token $env:GH_TOKEN" }
+          $releases = (Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri "https://api.github.com/repos/aseprite/skia/releases" -ErrorAction Stop).Content | ConvertFrom-Json
+          $targetRelease = $releases | Where-Object { $_.tag_name -like "*m124*" } | Select-Object -First 1
+          if (-not $targetRelease) { throw "No m124 Skia release found" }
+          $skiaAsset = $targetRelease.assets | Where-Object { $_.name -like "*Windows*x64*.zip" -or $_.name -eq "Skia-Windows-Release-x64.zip" } | Select-Object -First 1
+          if (-not $skiaAsset) { throw "Windows x64 Skia asset not found in $($targetRelease.tag_name)" }
+          Write-Host "Using Skia release: $($targetRelease.tag_name), asset: $($skiaAsset.name)"
+          Invoke-WebRequest -Uri $skiaAsset.browser_download_url -OutFile "skia.zip" -UseBasicParsing
           mkdir skia -Force
           Expand-Archive -Force "skia.zip" "skia"
           $skiaLib = Get-ChildItem -Path "skia" -Filter "skia.lib" -Recurse | Select-Object -First 1
@@ -60,7 +67,7 @@ jobs:
       - name: Initialize MSVC Environment
         uses: ilammy/msvc-dev-cmd@v1
 
-- name: Run CMake Configuration
+      - name: Run CMake Configuration
         shell: powershell
         run: |
           $abs_src = Join-Path $env:GITHUB_WORKSPACE "aseprite"
@@ -128,8 +135,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         if: success()
         with:
-          tag_name: ${{ env.ASE_VER }}
-          name: Aseprite ${{ env.ASE_VER }}
+          tag_name: ${{ env.ASE_VER }}-run${{ github.run_number }}
+          name: Aseprite ${{ env.ASE_VER }} (Run #${{ github.run_number }})
           files: installer/*.exe
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
