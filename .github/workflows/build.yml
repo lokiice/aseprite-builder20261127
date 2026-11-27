@@ -37,15 +37,21 @@ jobs:
       - name: Download & Extract Source
         shell: powershell
         run: |
-          Invoke-WebRequest -Uri ${{ env.DOWNLOAD_URL }} -OutFile "aseprite_src.zip" -UseBasicParsing
+          if ([string]::IsNullOrWhiteSpace($env:DOWNLOAD_URL)) {
+            throw "DOWNLOAD_URL is empty"
+          }
+          Invoke-WebRequest -Uri $env:DOWNLOAD_URL -OutFile "aseprite_src.zip" -UseBasicParsing
           Expand-Archive -Force "aseprite_src.zip" "temp_ext"
           $rootFile = Get-ChildItem -Path "temp_ext" -Filter "CMakeLists.txt" -Recurse | Select-Object -First 1
-          mkdir aseprite -Force
+          if (-not $rootFile) { throw "CMakeLists.txt not found in extracted source" }
+          New-Item -ItemType Directory -Path "aseprite" -Force | Out-Null
           Get-ChildItem -Path "$($rootFile.Directory.FullName)\*" | Move-Item -Destination "aseprite" -Force
           Write-Host "Source extracted successfully"
 
       - name: Download & Extract Skia
         shell: powershell
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $headers = @{}
           if ($env:GH_TOKEN) { $headers["Authorization"] = "token $env:GH_TOKEN" }
@@ -60,7 +66,12 @@ jobs:
           Expand-Archive -Force "skia.zip" "skia"
           $skiaLib = Get-ChildItem -Path "skia" -Filter "skia.lib" -Recurse | Select-Object -First 1
           if (-not $skiaLib) { throw "skia.lib not found after extracting Skia" }
-          $skiaRoot = Split-Path -Parent (Split-Path -Parent $skiaLib.FullName)
+          $releaseDir = Split-Path -Parent $skiaLib.FullName
+          $outDir = Split-Path -Parent $releaseDir
+          $skiaRoot = Split-Path -Parent $outDir
+          if (-not (Test-Path (Join-Path $skiaRoot "third_party"))) {
+            throw "Invalid SKIA_ROOT resolved: $skiaRoot (missing third_party)"
+          }
           echo "SKIA_ROOT=$skiaRoot" >> $env:GITHUB_ENV
           Write-Host "Skia extracted successfully, root: $skiaRoot"
 
@@ -71,25 +82,36 @@ jobs:
         shell: powershell
         run: |
           $abs_src = Join-Path $env:GITHUB_WORKSPACE "aseprite"
-          $abs_skia = "${{ env.SKIA_ROOT }}"
-          if (-not $abs_skia) { $abs_skia = Join-Path $env:GITHUB_WORKSPACE "skia" }
+          $abs_skia = $env:SKIA_ROOT
+          if ([string]::IsNullOrWhiteSpace($abs_skia)) {
+            $abs_skia = Join-Path $env:GITHUB_WORKSPACE "skia"
+          }
+          $skiaLibPath = Join-Path $abs_skia "out\Release-x64\skia.lib"
+          if (-not (Test-Path $skiaLibPath)) {
+            throw "SKIA library not found at: $skiaLibPath"
+          }
           $abs_build = Join-Path $env:GITHUB_WORKSPACE "build"
-          mkdir $abs_build -Force
+          if (Test-Path $abs_build) {
+            Remove-Item -Recurse -Force $abs_build
+          }
+          New-Item -ItemType Directory -Path $abs_build | Out-Null
           Set-Location $abs_build
           cmake -G Ninja `
             -DCMAKE_BUILD_TYPE=RelWithDebInfo `
             -DLAF_BACKEND=skia `
             -DSKIA_DIR="$abs_skia" `
             -DSKIA_LIBRARY_DIR="$abs_skia\out\Release-x64" `
-            -DSKIA_LIBRARY="$abs_skia\out\Release-x64\skia.lib" `
+            -DSKIA_LIBRARY="$skiaLibPath" `
             -DENABLE_UPDATER=OFF `
             -DENABLE_TESTS=OFF `
             "$abs_src"
           Write-Host "CMake configuration completed"
 
       - name: Compile with Ninja
+        shell: powershell
         run: |
-          cd build
+          $buildDir = Join-Path $env:GITHUB_WORKSPACE "build"
+          Set-Location $buildDir
           $cpuCount = (Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors
           $jobs = [math]::Min($cpuCount * 2, 8)
           Write-Host "Using $jobs parallel compilation jobs"
